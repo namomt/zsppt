@@ -28,7 +28,7 @@
    B 或 .   黑屏／恢復
    L        雷射筆（在控制台的目前頁上移動滑鼠）
    G        網格總覽
-   + －     放大／縮小（也可在目前頁上滾動滑鼠滾輪，按住左鍵拖曳移動）
+   + －     放大／縮小（也可用滑鼠滾輪，按住左鍵拖曳移動；字卡是改字級、上下移）
    Esc      關閉總覽、還原放大（目前頁上按右鍵也能還原）
    T        計時開始／暫停
    F        （在投影視窗）全螢幕
@@ -58,6 +58,17 @@
     background: radial-gradient(ellipse at 50% 40%, #2b2216 0%, #0d0b08 75%); }
   .text-slide div { color: #ffe9a8; font-weight: bold; text-align: center; line-height: 1.35;
     font-size: calc(var(--u) * 9); max-width: 86%; letter-spacing: .06em; }
+  /* 字卡：文字自動排進畫面寬度，字級與上下位置由控制台決定 */
+  .card-slide { position: absolute; inset: 0; overflow: hidden; background: #18110a; color: #fff4d6; font-weight: bold; }
+  .card-slide .body { position: absolute; left: 6%; right: 6%; top: 0; line-height: 1.5; }
+  .card-slide .body.anim { transition: top .35s ease; }
+  .card-slide .src { font-size: calc(var(--u) * 5); line-height: 1.4; color: #ffd98a; text-align: center; padding-bottom: calc(var(--u) * 1.4);
+    margin-bottom: calc(var(--u) * 2); }
+  .card-slide .src::after { content: ''; display: block; width: calc(var(--u) * 28); height: calc(var(--u) * .3); margin: calc(var(--u) * 1.2) auto 0; background: #96743e; }
+  .card-slide .q { margin: 0 auto; }
+  .card-slide .q span { display: inline-block; max-width: 100%; vertical-align: top; text-wrap: balance; }
+  .card-slide .q b { display: inline-block; max-width: 100%; vertical-align: top; text-wrap: balance; }
+  .card-slide .q.verse span { display: block; }
   .placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     color: #777; font-size: calc(var(--u) * 5); text-align: center; padding: 5%; }
   .black { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity .3s ease;
@@ -72,6 +83,7 @@
 
   /* ---------- 投影視窗 ---------- */
   body.audience { background: #000; overflow: hidden; cursor: none; }
+  body.audience.is-card.mouse { cursor: grab; }
   body.audience #audHost { position: fixed; inset: 0; }
   #audHint { position: fixed; left: 50%; bottom: 6vh; transform: translateX(-50%); background: rgba(0,0,0,.75); color: #ffe9a8;
     padding: 14px 28px; border-radius: 12px; font-size: 26px; transition: opacity .8s; pointer-events: none; text-align: center; }
@@ -113,7 +125,7 @@
   body.console .stage-host { background: transparent; }
   #curHost { flex: 1; min-height: 0; border: 2px solid transparent; border-radius: 4px; }
   #curHost.laser-on { cursor: crosshair; border-color: #c04040; }
-  #curHost.zoomed { cursor: grab; }
+  #curHost.zoomed, #curHost.is-card { cursor: grab; }
   #curHost.dragging { cursor: grabbing; }
   #side { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   #side #curHost { flex: 1; }
@@ -268,6 +280,44 @@ function prepareHtml(text, assets) {
   return t;
 }
 
+/* 字卡：f 是字級（畫面短邊的百分之幾）、t 是文字上緣的位置（同單位）；空白就自動決定 */
+const CARD = { max: 11, min: 8.4, lo: 4, hi: 22, pad: 5 };
+function cardView(layer, card, stage) {
+  const parts = card.lines.map(l => l.match(/[^，。；：！？]+[，。；：！？]*[」』》]*|[，。；：！？」』》]+/g) || [l]);
+  const all = parts.flat(), len = t => t.replace(/[，。；：！？、」』》]+$/, '').length;
+  const n = len(all[0]), verse = all.length > 1 && all.length <= 8 && n >= 4 && n <= 7 && all.every(t => len(t) === n);
+  const q = h('div', { class: 'q' + (verse ? ' verse' : '') }, ...parts.map(ps => h('div', null, ...ps.map(t => h('span', null, ...(t.match(/[^、]+、?|、/g) || [t]).map(x => h('b', null, x)))))));
+  const body = h('div', { class: 'body' }, card.src ? h('div', { class: 'src' }, card.src) : null, q);
+  layer.append(h('div', { class: 'card-slide' }, body));
+  const spans = [...q.querySelectorAll('span')];
+  const unit = () => Math.min(stage.W, stage.H) / 100;
+  // 依字級排版，回傳文字高度與是否有短句被迫拆成兩行
+  const lay = f => {
+    q.style.width = ''; q.style.fontSize = f * unit() + 'px';
+    const left = q.getBoundingClientRect().left, k = q.getBoundingClientRect().width / (q.offsetWidth || 1) || 1;
+    const right = Math.max(...spans.map(e => (e.getBoundingClientRect().right - left) / k));
+    const split = spans.some(e => e.offsetHeight > f * unit() * 2);
+    if (!verse && right > 0) q.style.width = Math.min(q.offsetWidth, Math.ceil(right) + 1) + 'px';
+    else if (verse) { q.style.width = 'max-content'; q.style.maxWidth = '100%'; }
+    return { height: body.offsetHeight / unit(), split };
+  };
+  const info = {};
+  return { info, set(c, anim) {
+    const H = stage.H / unit(), room = H - CARD.pad * 2;
+    let f = c && c.f, m;
+    if (f) m = lay(f);
+    else {
+      for (f = CARD.max; f > CARD.min + .01; f -= .4) { m = lay(f); if (m.height <= room && !m.split) break; }
+      if (f <= CARD.min + .01) m = lay(f = CARD.min);
+    }
+    const a = CARD.pad, b = H - CARD.pad - m.height, lo = Math.min(a, b), hi = Math.max(a, b);
+    const t = clamp(c && c.t != null ? c.t : (b >= a ? (a + b) / 2 : a), lo, hi);
+    body.classList.toggle('anim', !!anim);
+    body.style.top = t * unit() + 'px';
+    Object.assign(info, { f, t, lo, hi, H, height: m.height, over: b < a });
+  } };
+}
+
 /* 依頁面種類畫出一頁內容 */
 function renderSlide(layer, slide, ctx) {
   const view = { ready: Promise.resolve(), setStep() {} };
@@ -293,6 +343,9 @@ function renderSlide(layer, slide, ctx) {
         try { fr.contentWindow.postMessage({ lpStep: n }, '*'); } catch (e2) {}
       }
     };
+  } else if (slide.kind === 'card') {
+    const c = cardView(layer, slide.card, ctx.stage());
+    view.card = c.info; view.setCard = c.set;
   } else if (slide.kind === 'text') {
     layer.append(h('div', { class: 'text-slide' }, h('div', null, slide.title)));
   } else if (slide.kind === 'video') {
@@ -309,7 +362,7 @@ function renderSlide(layer, slide, ctx) {
    ========================================================= */
 class Stage {
   constructor(host, ctx) {
-    this.host = host; this.ctx = ctx;
+    this.host = host; this.ctx = Object.create(ctx, { stage: { value: () => this } });
     host.classList.add('stage-host');
     this.el = h('div', { class: 'stage' + (ctx.console ? ' console-stage' : '') });
     this.zoomEl = h('div', { class: 'zoomwrap' });
@@ -331,8 +384,10 @@ class Stage {
     this.el.style.width = W + 'px'; this.el.style.height = H + 'px';
     this.el.style.setProperty('--u', Math.min(W, H) / 100 + 'px');
     this.applyZoom(this.zoom, false);
+    if (this.cur) this.setCard(this.card);
     this.fit();
   }
+  setCard(c, anim) { this.card = c; if (this.cur && this.cur.view.setCard) this.cur.view.setCard(c, anim); }
   fit() {
     const w = this.host.clientWidth, hh = this.host.clientHeight;
     if (!w || !hh) return;
@@ -354,6 +409,7 @@ class Stage {
     layer.style.opacity = '0';
     this.zoomEl.append(layer);
     const view = renderSlide(layer, slide, this.ctx);
+    if (view.setCard) view.setCard(this.card, false);
     await Promise.race([view.ready, sleep(2000)]);
     if (token !== this.token) { layer.remove(); return; }
     view.setStep(p.step);
@@ -361,6 +417,7 @@ class Stage {
     if (token !== this.token) { layer.remove(); return; }
     this.pending = null;
     view.setStep(p.step);
+    if (view.setCard) view.setCard(this.card, false);
     const old = [...this.zoomEl.children].filter(l => l !== layer);
     this.cur = { slide, view };
     if (fade) {
@@ -444,14 +501,33 @@ function startAudience() {
       stage.setBlack(d.black);
       stage.setLaser(d.laser.on, d.laser.x, d.laser.y);
       media.keep(slides, d.idx);
+      document.body.classList.toggle('is-card', !!slides[d.idx] && slides[d.idx].kind === 'card');
+      const cs = JSON.stringify(d.card);
+      // 換頁時先記下新頁的位置，不要動到還在淡出的舊頁
+      if (last.idx !== d.idx) stage.card = d.card; else if (cs !== last.card) stage.setCard(d.card, d.zoomAnim !== false);
       stage.show(slides[d.idx] || null, d.step, d.fade && last.idx !== undefined && last.idx !== d.idx);
-      last = { idx: d.idx, zoom: zs, aspect: d.aspect };
+      last = { idx: d.idx, zoom: zs, aspect: d.aspect, card: cs };
     } else if (d.type === 'laser') {
       stage.setLaser(d.on, d.x, d.y);
     } else if (d.type === 'zoom') {
       stage.applyZoom(d.zoom, d.anim); last.zoom = JSON.stringify(d.zoom);
+    } else if (d.type === 'card') {
+      if (d.idx === last.idx) { stage.setCard(d.card, d.anim); last.card = JSON.stringify(d.card); }
     }
   });
+
+  // 字卡：滑鼠移到投影畫面上也能滾輪改字級、左鍵拖著上下移、右鍵還原
+  const isCard = () => document.body.classList.contains('is-card');
+  let dragY = null, curTimer;
+  document.addEventListener('wheel', e => { if (!isCard()) return; e.preventDefault(); send({ type: 'cardWheel', up: e.deltaY < 0, y: stage.norm(e).y }); }, { passive: false });
+  document.addEventListener('mousedown', e => { if (isCard() && e.button === 0) { dragY = stage.norm(e).y; e.preventDefault(); } });
+  document.addEventListener('mousemove', e => {
+    document.body.classList.add('mouse'); clearTimeout(curTimer); curTimer = setTimeout(() => document.body.classList.remove('mouse'), 2000);
+    if (dragY === null) return;
+    const y = stage.norm(e).y; if (y !== dragY) { send({ type: 'cardDrag', dy: y - dragY }); dragY = y; }
+  });
+  window.addEventListener('mouseup', () => { dragY = null; });
+  document.addEventListener('contextmenu', e => { e.preventDefault(); if (isCard()) send({ type: 'cardReset' }); });
 
   // 投影視窗按的鍵轉給控制台處理（翻頁筆可能對著投影視窗）
   document.addEventListener('keydown', e => {
@@ -538,6 +614,9 @@ function startConsole() {
   let idx = 0, step = 0, black = false;
   let laser = { on: false, x: 0, y: 0 };
   let zoom = { s: 1, tx: 0, ty: 0 };
+  const cards = new Map();                       // 字卡每一頁調過的字級與位置
+  const onCard = () => deck && deck.slides[idx] && deck.slides[idx].kind === 'card';
+  const cardNow = () => (onCard() && cards.get(idx)) || null;
   let audWin = null, audLastSeen = 0, audSize = null;
   const media = new MediaCache();
   let assets = new AssetMap([]);
@@ -552,12 +631,12 @@ function startConsole() {
   const sendDeck = () => {
     if (!deck) return;
     send({ type: 'deck', deckId: deck.id, assets: deck.assetList,
-      slides: deck.slides.map(s => ({ kind: s.kind, name: s.name, file: s.file, html: s.html, title: s.title, steps: s.steps })) });
+      slides: deck.slides.map(s => ({ kind: s.kind, name: s.name, file: s.file, html: s.html, title: s.title, steps: s.steps, card: s.card })) });
   };
   const aspect = () => settings.aspect !== 'auto' ? +settings.aspect : (audSize ? audSize.w / audSize.h : 16 / 9);
   const pushState = (zoomAnim = true) => {
     if (!deck) return;
-    send({ type: 'state', deckId: deck.id, idx, step, black, zoom, zoomAnim, fade: settings.fade === '1', aspect: aspect(),
+    send({ type: 'state', deckId: deck.id, idx, step, black, zoom, zoomAnim, card: cardNow(), fade: settings.fade === '1', aspect: aspect(),
       laser: { on: laser.on && laserShown, x: laser.x, y: laser.y } });
   };
   window.addEventListener('message', e => {
@@ -570,6 +649,9 @@ function startConsole() {
       if (deck && d.have !== deck.id) sendDeck();
       pushState(false);
       updateStatus();
+    } else if (d.type === 'cardWheel') { if (onCard()) cardFont(d.up ? 1 : -1, d.y);
+    } else if (d.type === 'cardDrag') { if (onCard()) cardMove(d.dy);
+    } else if (d.type === 'cardReset') { if (onCard()) resetZoom();
     } else if (d.type === 'key') {
       handleKey({ key: d.key, preventDefault() {}, target: document.body, ctrlKey: false, altKey: false, metaKey: false });
     }
@@ -649,9 +731,14 @@ function startConsole() {
       if (g.html) {
         s.kind = 'html'; s.html = await readText(g.html);
         const doc = new DOMParser().parseFromString(s.html, 'text/html');
+        if (doc.body.classList.contains('lp-card')) {      // 字卡：只取文字，由播放器排版
+          const src = doc.querySelector('h1');
+          s.card = { src: src ? src.textContent.trim() : '', lines: [...doc.querySelectorAll('p')].map(x => x.textContent.trim()).filter(Boolean) };
+          if (s.card.lines.length) { s.kind = 'card'; s.html = null; } else s.card = null;
+        }
         s.steps = doc.querySelectorAll('.step').length;
         const t = doc.querySelector('h1, h2, h3, title');
-        s.title = t ? t.textContent.trim() : '';
+        s.title = s.card ? (s.card.src + ' ' + s.card.lines.join('')).trim().slice(0, 40) : t ? t.textContent.trim() : '';
       } else if (g.image) { s.kind = 'image'; s.file = g.image; }
       else if (g.video) { s.kind = 'video'; s.file = g.video; s.name = stem; }
       else {
@@ -673,7 +760,7 @@ function startConsole() {
     const assetList = list.map(x => [x.path, x.file]);
     assets = new AssetMap(assetList);
     deck = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), name: rootName || '講座', slides, assetList };
-    idx = 0; step = 0; black = false; zoom = { s: 1, tx: 0, ty: 0 }; laser.on = false;
+    cards.clear(); idx = 0; step = 0; black = false; zoom = { s: 1, tx: 0, ty: 0 }; laser.on = false;
     cur.clear(); next.clear();
     $('welcome').hidden = true;
     document.title = deck.name + '－講座播放器 v0.9';
@@ -762,6 +849,7 @@ function startConsole() {
   function thumbNode(s) {
     const box = h('div', { class: 'thumb' });
     if (s.kind === 'image') { const img = h('img', { alt: '' }); img._slide = s; box.append(img); }
+    else if (s.kind === 'card') box.append(h('div', { class: 'card' }, s.title));
     else if (s.kind === 'html') box.append(h('div', { class: 'card html' }, s.title || 'HTML 頁'));
     else if (s.kind === 'text') box.append(h('div', { class: 'card' }, s.title));
     else if (s.kind === 'video') box.append(h('div', { class: 'card blank' }, '影片'));
@@ -853,11 +941,13 @@ function startConsole() {
   function nextStep() {
     if (!deck) return;
     startTimerIfIdle();
+    if (cardPage(1)) return;
     if (step < stepsOf(idx)) { step++; render(); }
     else if (idx < deck.slides.length - 1) goto(idx + 1, 0);
   }
   function prevStep() {
     if (!deck) return;
+    if (cardPage(-1)) return;
     if (step > 0) { step--; render(); }
     else if (idx > 0) goto(idx - 1, 'end');
   }
@@ -865,6 +955,7 @@ function startConsole() {
     const s = deck.slides[idx];
     media.keep(deck.slides, idx);
     cur.applyZoom(zoom, true);
+    if (cur.cur && cur.cur.slide === s) cur.setCard(cardNow(), true); else cur.card = cardNow();
     cur.show(s, step, settings.fade === '1');
     next.show(deck.slides[idx + 1] || null, Infinity, false);
     cur.setBlack(black);
@@ -883,7 +974,8 @@ function startConsole() {
   function updateButtons() {
     $('bBlack').classList.toggle('on', black);
     $('bLaser').classList.toggle('on', laser.on);
-    $('bZoomOut').classList.toggle('on', zoom.s > 1);
+    $('bZoomOut').classList.toggle('on', zoom.s > 1 || !!cardNow());
+    $('curHost').classList.toggle('is-card', !!onCard());
     $('curHost').classList.toggle('laser-on', laser.on);
     $('curHost').classList.toggle('zoomed', zoom.s > 1);
   }
@@ -908,11 +1000,37 @@ function startConsole() {
   }
   // 以畫面上某一點為中心縮放：該點下方的內容維持在原位
   function zoomAt(mx, my, factor) {
+    if (onCard()) { cardFont(factor > 1 ? 1 : -1, my); return; }
     const s2 = clamp(zoom.s * factor, 1, 3);
     const px = (mx - zoom.tx) / zoom.s, py = (my - zoom.ty) / zoom.s;
     setZoom({ s: s2, tx: mx - px * s2, ty: my - py * s2 }, true);
   }
-  const resetZoom = () => setZoom({ s: 1, tx: 0, ty: 0 }, true);
+  const resetZoom = () => {
+    if (onCard()) { cards.delete(idx); cur.setCard(null, true); send({ type: 'card', idx, card: null, anim: true }); updateButtons(); return; }
+    setZoom({ s: 1, tx: 0, ty: 0 }, true);
+  };
+
+  /* ---- 字卡：滾輪改字級並重新排版，左鍵拖著上下移；每一頁各自記住 ---- */
+  // 畫面還沒換好時（正在淡入），先不動作
+  const cardInfo = () => onCard() && cur.cur && cur.cur.slide === deck.slides[idx] ? cur.cur.view.card : null;
+  function setCard(c, anim) {
+    cur.setCard(c, anim);
+    const i = cardInfo(); c = { f: i.f, t: i.t };
+    cards.set(idx, c); send({ type: 'card', idx, card: c, anim }); updateButtons();
+  }
+  function cardFont(dir, y) {
+    const i = cardInfo(); if (!i) return;
+    const f = clamp(i.f * (dir > 0 ? 1.08 : 1 / 1.08), CARD.lo, CARD.hi), at = clamp(y, 0, 1) * i.H, part = (at - i.t) / i.height;
+    cur.setCard({ f, t: null }, false);                      // 先排版，知道新的高度，再讓滑鼠指的那一段留在原處
+    setCard({ f, t: at - part * cardInfo().height }, false);
+  }
+  function cardMove(dy) { const i = cardInfo(); if (i) setCard({ f: i.f, t: i.t + dy * i.H }, false); }
+  // 翻頁筆：字卡還有沒看到的，下一頁先往上捲
+  function cardPage(dir) {
+    const i = cardInfo(); if (!i || !i.over) return false;
+    if (dir > 0 ? i.t <= i.lo + .2 : i.t >= i.hi - .2) return false;
+    setCard({ f: i.f, t: i.t - dir * i.H * .7 }, true); return true;
+  }
   $('bBlack').onclick = toggleBlack;
   $('bLaser').onclick = toggleLaser;
   $('bZoomIn').onclick = () => { if (deck) zoomAt(0.5, 0.5, 1.5); };
@@ -932,7 +1050,8 @@ function startConsole() {
   ch.addEventListener('mousemove', e => {
     if (!deck) return;
     const p = cur.norm(e);
-    if (drag) {
+    if (drag && drag.card) { cardMove(p.y - drag.y); drag.y = p.y; }
+    else if (drag) {
       setZoom({ s: zoom.s, tx: drag.tx + (p.x - drag.x), ty: drag.ty + (p.y - drag.y) }, false);
     }
     if (laser.on) {
@@ -953,14 +1072,15 @@ function startConsole() {
     zoomAt(p.x, p.y, e.deltaY < 0 ? 1.25 : 0.8);
   }, { passive: false });
   ch.addEventListener('mousedown', e => {
-    if (!deck || e.button !== 0 || zoom.s <= 1) return;
+    if (!deck || e.button !== 0 || (zoom.s <= 1 && !onCard())) return;
     const p = cur.norm(e);
-    drag = { x: p.x, y: p.y, tx: zoom.tx, ty: zoom.ty };
+    drag = { card: onCard(), x: p.x, y: p.y, tx: zoom.tx, ty: zoom.ty };
     ch.classList.add('dragging');
     e.preventDefault();
   });
   window.addEventListener('mouseup', () => {
-    if (drag) { drag = null; ch.classList.remove('dragging'); setZoom(Object.assign({}, zoom), false); }
+    if (drag && drag.card) { drag = null; ch.classList.remove('dragging'); }
+    else if (drag) { drag = null; ch.classList.remove('dragging'); setZoom(Object.assign({}, zoom), false); }
   });
   ch.addEventListener('contextmenu', e => { e.preventDefault(); resetZoom(); });
 
@@ -1112,7 +1232,7 @@ function startConsole() {
       case 'Escape':
         if (jump) { jump = ''; showJump(); }
         else if (gridOpen()) closeGrid();
-        else if (zoom.s > 1) resetZoom();
+        else if (zoom.s > 1 || cardNow()) resetZoom();
         else if (laser.on) toggleLaser();
         break;
       case 'f': case 'F':             // 控制台也可以全螢幕，畫面更大
